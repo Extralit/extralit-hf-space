@@ -14,8 +14,19 @@ This repo builds nothing on its own schedule — it is **dispatch-driven**. The 
 | Dispatch payload | Environment | Image | Deploys to |
 | --- | --- | --- | --- |
 | `is_release: true` | `production` | `extralit/extralit-hf-space:vX.Y.Z` + `:latest`, amd64+arm64 | `extralit/public-demo` |
-| `branch: main` | `staging` | `extralitdev/extralit-hf-space:<tag>` + `:latest`, amd64 | `extralit-dev/develop` |
-| `branch: <n>/merge` | `staging` | `extralitdev/extralit-hf-space:pr-<n>`, amd64 | ephemeral `extralit-dev/pr-<n>` |
+| `branch: main` | `staging` | `extralitdev/extralit-hf-space:main` + `:latest`, amd64 | `extralit-dev/develop` |
+| anything else, e.g. `branch: <n>/merge` | `preview` | `extralitdev/extralit-hf-space:pr-<n>`, amd64 | `extralit-dev/pr-201` |
+
+A manual `workflow_dispatch` builds from the server's `:latest` and tags the image after the branch:
+`main` goes to `staging`, any other branch to `preview`. A preview never pushes `:latest`.
+A manual run from another branch cannot deploy if the `pr-201` publisher accepts only branch `main`;
+dispatched previews run on `main`, so they can.
+
+**The three Spaces are fixed; nothing creates a Space.** Hugging Face returns 402 when an organization
+without a Team plan creates a Docker Space. All PRs share `pr-201`, and the most recent preview replaces
+the previous one. `build` and `deploy-space` each run one at a time per environment. `build` must queue
+too: otherwise a slow older build reaches `deploy-space` after a newer one and overwrites it. Only the
+newest waiting run is kept; GitHub cancels the one it replaces.
 
 **`is_release` is the only production signal.** Branch names are not load-bearing — a payload without
 `is_release: true` can never reach `production`, whatever branch it names.
@@ -23,9 +34,9 @@ This repo builds nothing on its own schedule — it is **dispatch-driven**. The 
 Per-environment `DOCKER_REPO`, `EXTRALIT_SERVER_IMAGE`, and `HF_SPACE_ID` live in GitHub Environment
 variables, so the workflow never hardcodes a registry or Space ID.
 
-> The Space `extralit-dev/develop` keeps its name despite the branch being retired: it is a Hugging Face
-> resource whose OAuth app is pinned to the `extralit-dev-develop.hf.space` callback. Renaming it breaks
-> login.
+> The Spaces `extralit-dev/develop` and `extralit-dev/pr-201` keep their names although the branch and
+> the PR are gone: their address and OAuth callback (`extralit-dev-develop.hf.space`,
+> `extralit-dev-pr-201.hf.space`) depend on them. Renaming either breaks login.
 
 ## Hugging Face Spaces Deployment (extralit-hf-space/)
 
@@ -128,19 +139,13 @@ on S3. On a Space with persistent storage that looks like working software until
 notices the bucket is empty. If you are migrating a Space, rename the secret in the Space
 settings UI — no repository tooling can see or fix it for you.
 
-That shared prefix is load-bearing, not cosmetic: `scripts/deploy_pr_space.py` forwards
-exactly the `EXTRALIT_*` keys from the `staging` environment onto each preview Space.
-Anything named otherwise is filtered out — deliberately, since that is what keeps
-`HF_TOKEN` and `DOCKER_*` off the Space.
+Runtime config (`EXTRALIT_*`) is set in each Space's own settings. No workflow forwards it from GitHub.
 
-**`HF_TOKEN` now exists in exactly one place: the `staging` environment.** The
-`deploy-space` job carries no HF credential at all — it authenticates via
+**No `HF_TOKEN` is needed anywhere.** `deploy-space` authenticates via
 [Trusted Publishers](https://huggingface.co/docs/hub/en/trusted-publishers), exchanging a
 GitHub OIDC token for one scoped to a single Space for ~1h (`HF_OIDC_RESOURCE` +
-`permissions: id-token: write`, both in `build-hf-space.yml`). The surviving secret is
-there only because `duplicate_space()` **creates** `extralit-dev/pr-N`, and a trusted
-publisher can only be registered on a repo that already exists. So it is `extralit-dev`-only
-by construction; no stored credential can reach `extralit/public-demo`.
+`permissions: id-token: write`, both in `build-hf-space.yml`). Each of the three Spaces needs
+its own publisher, registered in that Space's settings.
 
 **`deploy-space` deploys by committing, not by restarting.** It rewrites the Space's
 `Dockerfile` `FROM` line to the **digest** the `build` job just pushed and commits that; HF
@@ -159,21 +164,14 @@ negotiable:
 
 The one trap when editing the job: the `id-token: write` grant belongs on **`deploy-space`,
 not at the top of the file** — every job here matches the publisher's repo/branch/workflow
-claims, so a workflow-level grant would hand `deploy-pr-space` the ability to mint a
-production token.
+claims, so a workflow-level grant would hand `build` the ability to mint a production token.
 
-### Update vs. create — the split that keeps production config alive
-
-Both deploy jobs share `scripts/hf_space.py`, but they are allowed to write different things:
-
-| Path | Operation | May write |
-| --- | --- | --- |
-| `deploy-space` (prod/staging) | **update** an existing Space | the `Dockerfile` `FROM` line, and nothing else |
-| `deploy-pr-space` (previews) | **create**, then update | the full template on create; the `FROM` line thereafter |
+### `deploy-space` writes only the `FROM` line
 
 **`deploy-space` must never render a template.** `.oauth.yaml` is not in this repo — it lives
 only in the Space repos, and its `allowed_workspaces` differ per Space (`public-demo`:
-`itn-recalibration`, `extralit`; `develop`: `public`, `test`). Rendering would wipe those and
+`itn-recalibration`, `extralit`; `develop`: `public`, `test`; `pr-201`: `public`,
+`itn-recalibration`). Rendering would wipe those and
 the README frontmatter, and the Space would still reach `RUNNING` and the job would still go
 green — the same silent-wrong-result class the digest pin exists to prevent. It would also
 destroy `deploy_pinned_image`'s `after == before` skip branch, putting every no-op redeploy
@@ -201,7 +199,7 @@ modules for `huggingface_hub`'s transitive dependencies.
 
 `space_template/` holds what a *new* Space should contain — `README.md`, `Dockerfile`,
 `.oauth.yaml`, and a `manifest.json` listing the files, the variables, and their defaults.
-It exists because `duplicate_space` copies **per-Space** config: anyone duplicating
+In this repo only the drift check renders it. It exists because `duplicate_space` copies **per-Space** config: anyone duplicating
 `extralit/public-demo` inherits extralit's `allowed_workspaces`, which are workspaces they do
 not have. So overwriting `README.md` and `.oauth.yaml` after creation is required, not tidier.
 
@@ -223,23 +221,16 @@ raises on any placeholder it was not given a value for, and the whole thing is a
 regex in Python and in TypeScript, with no library either side.
 
 `scripts/check_space_config.py` is what keeps the template from becoming a file that looks
-authoritative but is inert: it renders with each live Space's variables and diffs, comparing
+authoritative but is inert: it renders with the variables of `public-demo` and `develop` (not `pr-201`) and diffs, comparing
 parsed YAML rather than bytes and ignoring the `Dockerfile` `FROM` line that CI owns. It is
 **report-only and must stay outside any job holding `id-token: write`.**
 
-**Variables and secrets differ here.** Adding an `EXTRALIT_*` environment *variable* is all
-it takes to reach a preview — the whole `vars` set is passed through. An `EXTRALIT_*`
-*secret* must additionally be named in `build-hf-space.yml`'s `ALL_SECRETS` object. The
-workflow no longer passes `toJSON(secrets)`: doing so handed every credential in scope to a
-pip-installed dependency so the script could filter it back out, and GitHub's
-malicious-workflow detector held every run of the file for manual approval as a result.
-
 **OAuth Integration:** nothing to configure, and nothing forwarded from GitHub. Spaces
-declaring `hf_oauth: true` (which `PR_README` in `deploy_pr_space.py` does) get
+declaring `hf_oauth: true` (as `pr-201` does) get
 `OAUTH_CLIENT_ID` / `OAUTH_CLIENT_SECRET` / `OAUTH_SCOPES` injected by Hugging Face at
 runtime; `scripts/start.sh` re-exports them as the `OAUTH2_HUGGINGFACE_*` names the server
-expects. The one exception is the source Space `extralit-dev/develop`, whose *custom* OAuth
-app is pinned to its own callback URL and therefore does not carry over to previews.
+expects. The one exception is `extralit-dev/develop`, whose *custom* OAuth app is pinned to its
+own callback URL.
 
 `hf_oauth: true` is only half of it. Those injected variables are consumed only if the image
 contains `/home/extralit/.oauth.yaml` — `SecuritySettings` falls through to a bare

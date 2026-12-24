@@ -18,7 +18,6 @@ jobs:
       image_tag: ${{ steps.resolve.outputs.image_tag }}
       tag_latest: ${{ steps.resolve.outputs.tag_latest }}
       platforms: ${{ steps.resolve.outputs.platforms }}
-      pr_space_slug: ${{ steps.resolve.outputs.pr_space_slug }}
     steps:
       - name: Resolve build parameters
         id: resolve
@@ -31,10 +30,10 @@ jobs:
         run: |
           set -euo pipefail
 
-          # No client_payload means staging only; re-run the original dispatch to redeploy prod.
+          # No client_payload means never production; re-run the original dispatch to redeploy it.
           if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
             BRANCH="$REF_NAME"
-            IMAGE_TAG="latest"
+            IMAGE_TAG="${REF_NAME//[^a-zA-Z0-9_.-]/-}"
           elif [[ "$EVENT_NAME" == "repository_dispatch" ]]; then
             IMAGE_TAG="$PAYLOAD_TAG"
             BRANCH="${PAYLOAD_BRANCH:-main}"
@@ -48,40 +47,36 @@ jobs:
             ENV_NAME="production"
             TAG_LATEST="true"
             PLATFORMS="linux/amd64,linux/arm64"
-            PR_SPACE_SLUG=""
           elif [[ "$BRANCH" == "main" ]]; then
-            # Trunk. The `develop` migration alias is gone; a stray payload gets a preview Space.
             ENV_NAME="staging"
             TAG_LATEST="true"
             PLATFORMS="linux/amd64"
-            PR_SPACE_SLUG=""
           else
-            # PR merge refs and anything else get a preview Space, and never move `:latest`.
-            ENV_NAME="staging"
+            ENV_NAME="preview"
             TAG_LATEST="false"
             PLATFORMS="linux/amd64"
-            if [[ "$BRANCH" =~ ^([0-9]+)/merge$ ]]; then
-              PR_SPACE_SLUG="pr-${BASH_REMATCH[1]}"
-            else
-              # Expansion not `| head -c 50`, which under pipefail couples exit status to a pipe.
-              slug=$(echo "$BRANCH" | sed 's|[^a-zA-Z0-9-]|-|g')
-              PR_SPACE_SLUG="${slug:0:50}"
+            if [[ "$IMAGE_TAG" == "latest" ]]; then
+              echo "::error::A preview must not push :latest (branch $BRANCH)"
+              exit 1
             fi
           fi
 
-          echo "Resolved: env=$ENV_NAME branch=$BRANCH tag=$IMAGE_TAG tag_latest=$TAG_LATEST platforms=$PLATFORMS pr_space_slug=$PR_SPACE_SLUG"
+          echo "Resolved: env=$ENV_NAME branch=$BRANCH tag=$IMAGE_TAG tag_latest=$TAG_LATEST platforms=$PLATFORMS"
           {
             echo "env_name=$ENV_NAME"
             echo "image_tag=$IMAGE_TAG"
             echo "tag_latest=$TAG_LATEST"
             echo "platforms=$PLATFORMS"
-            echo "pr_space_slug=$PR_SPACE_SLUG"
           } >> "$GITHUB_OUTPUT"
 
   build:
     needs: resolve-env
     runs-on: ubuntu-latest
     environment: ${{ needs.resolve-env.outputs.env_name }}
+    # Builds queue too: a slow older build would otherwise reach deploy-space after a newer one.
+    concurrency:
+      group: build-${{ needs.resolve-env.outputs.env_name }}
+      cancel-in-progress: false
     outputs:
       # Multi-platform builds yield the manifest-list digest, which is what `FROM` wants.
       image_digest: ${{ steps.build.outputs.digest }}
@@ -124,15 +119,17 @@ jobs:
           platforms: ${{ needs.resolve-env.outputs.platforms }}
           build-args: |
             EXTRALIT_SERVER_IMAGE=${{ vars.EXTRALIT_SERVER_IMAGE }}
-            EXTRALIT_VERSION=${{ needs.resolve-env.outputs.image_tag }}
+            EXTRALIT_VERSION=${{ github.event_name == 'workflow_dispatch' && 'latest' || needs.resolve-env.outputs.image_tag }}
           tags: ${{ env.DOCKER_TAGS }}
           push: true
 
   deploy-space:
     needs: [resolve-env, build]
-    if: needs.resolve-env.outputs.pr_space_slug == ''
     runs-on: ubuntu-latest
     environment: ${{ needs.resolve-env.outputs.env_name }}
+    concurrency:
+      group: deploy-${{ needs.resolve-env.outputs.env_name }}
+      cancel-in-progress: false
     # Keyless: no HF_TOKEN. Job-scoped on purpose — see the note at the top of this file.
     permissions:
       contents: read
@@ -157,37 +154,3 @@ jobs:
           # Pinned: this step handles credentials, so its one dependency is not a moving target.
           pip install -q 'huggingface_hub==1.26.0'
           python scripts/deploy_space.py
-
-  deploy-pr-space:
-    needs: [resolve-env, build]
-    if: needs.resolve-env.outputs.pr_space_slug != ''
-    runs-on: ubuntu-latest
-    # `staging` env resolves the EXTRALIT_* config propagated onto the preview Space.
-    environment: ${{ needs.resolve-env.outputs.env_name }}
-    env:
-      # A Space, NOT a git branch; its OAuth app is pinned to this name. Do not "fix" this.
-      SOURCE_SPACE: extralit-dev/develop
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-        with:
-          # Only scripts/deploy_pr_space.py runs from here, and it talks to HF, not git.
-          persist-credentials: false
-
-      - name: Deploy PR Space
-        env:
-          # Irreducible: Trusted Publishers cannot create repos, and duplicate_space does.
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
-          PR_SPACE_SLUG: ${{ needs.resolve-env.outputs.pr_space_slug }}
-          # Same source `build` pushed to; hardcoding allows deploying a never-built image.
-          DOCKER_REPO: ${{ vars.DOCKER_REPO }}
-          # `:pr-N` is re-pushed every build, so a tag here lets HF reuse a stale base.
-          IMAGE_DIGEST: ${{ needs.build.outputs.image_digest }}
-          # List EXTRALIT_* secrets one at a time; `toJSON(secrets)` tripped GitHub's detector.
-          ALL_SECRETS: "{}"
-          # Variables are not credentials, so the whole set is safe to pass.
-          ALL_VARS: ${{ toJSON(vars) }}
-        run: |
-          # Pinned: this step handles HF_TOKEN, so its one dependency is not a moving target.
-          pip install -q 'huggingface_hub==1.26.0'
-          python scripts/deploy_pr_space.py
