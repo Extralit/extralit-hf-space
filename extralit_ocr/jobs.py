@@ -16,7 +16,7 @@ from extralit_server.models.database import Document
 from rq import get_current_job
 from rq.decorators import job
 
-from extralit_ocr.extract import ExtractionConfig, extract_document_margins, extract_markdown_with_hierarchy
+from extralit_ocr.extract import ExtractionConfig, extract_markdown_with_hierarchy
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -68,16 +68,11 @@ async def pymupdf_to_markdown_job(
             else:
                 metadata = DocumentProcessingMetadata()
 
-            margins = extract_document_margins(metadata)
-            if margins:
-                config = ExtractionConfig(margins=margins)
-            else:
-                # Use default margins if none found
-                config = ExtractionConfig()
-
             # Step 2: Extract markdown using PyMuPDF
             extraction_start = time.time()
-            markdown, extraction_metadata = extract_markdown_with_hierarchy(pdf_data, filename, config=config)
+            markdown, extraction_metadata = extract_markdown_with_hierarchy(
+                pdf_data, filename, config=ExtractionConfig()
+            )
             extraction_time = time.time() - extraction_start
 
             # Step 3: Prepare results

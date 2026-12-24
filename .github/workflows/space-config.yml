@@ -7,17 +7,21 @@ on:
     branches: [main]
     # Not a YAML anchor — GitHub's workflow parser does not resolve aliases.
     paths:
+      - "extralit_ocr/**"
       - "scripts/**"
       - "tests/**"
       - "space_template/**"
       - "pyproject.toml"
+      - "uv.lock"
       - ".github/workflows/space-config.yml"
   pull_request:
     paths:
+      - "extralit_ocr/**"
       - "scripts/**"
       - "tests/**"
       - "space_template/**"
       - "pyproject.toml"
+      - "uv.lock"
       - ".github/workflows/space-config.yml"
   schedule:
     # Weekly, so a Space edited by hand surfaces without waiting for the next deploy.
@@ -35,9 +39,9 @@ jobs:
         with:
           persist-credentials: false
 
-      - run: pip install -q 'huggingface_hub==1.26.0' pytest pyyaml
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 
-      - run: pytest
+      - run: uv run --locked pytest
 
   drift:
     # The template is only honest if something compares it to the live Spaces.
