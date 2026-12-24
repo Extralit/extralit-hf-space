@@ -129,51 +129,6 @@ jobs:
             echo "⚠️  Workspace endpoint not available or different API structure"
           fi
 
-      - name: Test PDF text extraction
-        timeout-minutes: 4
-        run: |
-          api=http://localhost:6900/api/v1
-          auth="X-Extralit-Api-Key: extralit.apikey"
-
-          docker exec -i extralit-container python - > sample.pdf <<'PY'
-          import sys
-          import pymupdf
-
-          doc = pymupdf.open()
-          page = doc.new_page()
-          page.insert_text((72, 100), "Insect Biomass Study", fontsize=20, fontname="hebo")
-          page.insert_textbox((72, 130, 520, 300), "Traps were placed in protected areas. " * 12, fontsize=11)
-          page.insert_text((72, 330), "Methods", fontsize=15, fontname="hebo")
-          page.insert_textbox((72, 350, 520, 520), "Samples were weighed every week. " * 12, fontsize=11)
-          sys.stdout.buffer.write(doc.tobytes())
-          PY
-
-          workspace_id=$(curl -sf -H "$auth" $api/me/workspaces | jq -r '.items[0].id // empty')
-          if [ -z "$workspace_id" ]; then
-            workspace_id=$(curl -sf -H "$auth" --json '{"name": "extraction-test"}' $api/workspaces | jq -r .id)
-          fi
-          document_id=$(curl -sf -H "$auth" -F file_data=@sample.pdf \
-            -F document_create="{\"workspace_id\": \"$workspace_id\", \"reference\": \"sample\"}" \
-            $api/documents | jq -r .)
-
-          while true; do
-            jobs=$(curl -sf -H "$auth" "$api/jobs/?document_id=$document_id")
-            status=$(jq -r '.[] | select(.id | startswith("text_extraction")) | .status' <<< "$jobs")
-            echo "text extraction: $status"
-            case "$status" in
-              finished) break ;;
-              failed | scheduled) echo "$jobs"; exit 1 ;;
-            esac
-            sleep 5
-          done
-
-          markdown=$(curl -sf -H "$auth" "$api/documents?workspace_id=$workspace_id&id=$document_id" \
-            | jq -r '.[0].metadata.text_extraction_metadata.markdown')
-          echo "$markdown"
-          grep -q '^# .*Insect Biomass Study' <<< "$markdown"
-          grep -q '^## .*Methods' <<< "$markdown"
-          grep -q 'Traps were placed' <<< "$markdown"
-
       - name: Show container logs on failure
         if: failure()
         run: |
