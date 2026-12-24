@@ -8,6 +8,8 @@ on:
       - "scripts/**"
       - "config/**"
       - "Procfile"
+      - "Dockerfile"
+      - "pyproject.toml"
       - ".github/workflows/integration-test.yml"
   pull_request:
     types: [opened, edited, synchronize, reopened, ready_for_review]
@@ -16,6 +18,8 @@ on:
       - "scripts/**"
       - "config/**"
       - "Procfile"
+      - "Dockerfile"
+      - "pyproject.toml"
       - ".github/workflows/integration-test.yml"
 
 jobs:
