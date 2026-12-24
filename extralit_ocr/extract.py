@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -10,9 +11,6 @@ from typing import Any, Optional
 
 import pymupdf
 import pymupdf4llm
-from extralit_server.api.schemas.v1.document.metadata import (
-    DocumentProcessingMetadata,
-)
 
 LOGGER = logging.getLogger(__name__)
 
@@ -25,9 +23,6 @@ LOGGER = logging.getLogger(__name__)
 class ExtractionConfig:
     write_dir: Optional[Path | str] = None
     write_mode: str = "overwrite"  # or "skip"
-    margins: tuple[int, int, int, int] = (0, 50, 0, 30)
-    header_detection_max_levels: int = 4
-    header_detection_body_limit: int = 10
     safe_filename_timestamp: bool = True
     safe_filename_hash_len: int = 8
 
@@ -110,42 +105,6 @@ def write_markdown_output(
     return str(out_path)
 
 
-def extract_document_margins(metadata: DocumentProcessingMetadata) -> tuple[int, int, int, int] | None:
-    """
-    Fetch margins from document metadata in database.
-
-    Returns:
-        Tuple of (left, top, right, bottom) margins in PDF points, or None if not found
-    """
-    try:
-        if (
-            not metadata.analysis_metadata
-            or not metadata.analysis_metadata.layout_analysis
-            or not metadata.analysis_metadata.layout_analysis.margin_analysis
-        ):
-            LOGGER.debug("No layout analysis or margin data found in document metadata")
-            return None
-
-        margin_analysis = metadata.analysis_metadata.layout_analysis.margin_analysis
-        LOGGER.debug("Found margin analysis data: %s", margin_analysis)
-
-        # Convert pixels to PDF points (multiply by 0.75)
-        if all(key in margin_analysis for key in ["left_px", "top_px", "right_px", "bottom_px"]):
-            left = int(margin_analysis["left_px"])
-            top = int(margin_analysis["top_px"])
-            right = int(margin_analysis["right_px"])
-            bottom = int(margin_analysis["bottom_px"])
-
-            margins = (left, top, right, bottom)
-            LOGGER.info("Using document-specific margins: %s", margins)
-            return margins
-
-    except Exception as e:
-        LOGGER.warning(f"Error retrieving margins for document: {e}", exc_info=True)
-
-    return None
-
-
 def extract_markdown_with_hierarchy(
     file_bytes: bytes,
     original_filename: str,
@@ -153,8 +112,8 @@ def extract_markdown_with_hierarchy(
     config: Optional[ExtractionConfig] = None,
 ) -> tuple[str, dict[str, Any]]:
     """
-    Extract hierarchical Markdown from a PDF (bytes) using either the embedded
-    Table of Contents (TOC) or a heuristic header identification fallback.
+    Extract hierarchical Markdown from a PDF (bytes). PyMuPDF Layout detects the
+    headings and the running page headers/footers, which are left out.
 
     Args:
         file_bytes: Raw PDF bytes.
@@ -180,31 +139,9 @@ def extract_markdown_with_hierarchy(
     toc = doc.get_toc()
     toc_entry_count = len(toc) if toc else 0
 
-    headers_strategy = ""
-    header_levels_detected: Optional[int] = None
-
     try:
-        if toc_entry_count > 0:
-            headers_strategy = "toc"
-            toc_headers = pymupdf4llm.TocHeaders(doc)
-            md_text = pymupdf4llm.to_markdown(doc, hdr_info=toc_headers, margins=cfg.margins)
-            # TOC format: list of [level, title, page_num]
-            header_levels_detected = len({level for level, _, _ in toc})
-            LOGGER.debug("Used TocHeaders with %d TOC entries", toc_entry_count)
-        else:
-            headers_strategy = "identify"
-            identified = pymupdf4llm.IdentifyHeaders(
-                doc,
-                max_levels=cfg.header_detection_max_levels,
-                body_limit=cfg.header_detection_body_limit,
-            )
-            md_text = pymupdf4llm.to_markdown(doc, hdr_info=identified, margins=cfg.margins)
-            # Attempt to extract distinct levels if the object exposes .headers
-            try:  # pragma: no cover - depends on library internals
-                header_levels_detected = len({h.level for h in identified.headers})  # type: ignore[attr-defined]
-            except Exception:
-                header_levels_detected = None
-            LOGGER.debug("Used IdentifyHeaders heuristic")
+        # Layout mode ignores unknown options silently, including the old `hdr_info` and `margins`.
+        md_text = pymupdf4llm.to_markdown(doc, header=False, footer=False, use_ocr=False)
     except Exception as e:  # pragma: no cover - external library specifics
         raise ValueError(f"Markdown conversion failed: {e}") from e
 
@@ -213,14 +150,9 @@ def extract_markdown_with_hierarchy(
     metadata: dict[str, Any] = {
         "pages": doc.page_count,
         "toc_entries": toc_entry_count,
-        "headers_strategy": headers_strategy,
-        "header_levels_detected": header_levels_detected,
-        "margins": {
-            "left": cfg.margins[0],
-            "top": cfg.margins[1],
-            "right": cfg.margins[2],
-            "bottom": cfg.margins[3],
-        },
+        "headers_strategy": "layout",
+        "header_levels_detected": len(set(re.findall(r"^(#{1,6}) ", md_text, re.MULTILINE))),
+        "margins": {"left": 0, "top": 0, "right": 0, "bottom": 0},
         "output_path": write_path,
         "output_size_chars": len(md_text),
     }
