@@ -178,14 +178,14 @@ Three workflows cover this repository. One builds the image and deploys the live
 
 ### Building and deploying (`build-hf-space.yml`)
 
-The monorepo's release pipeline drives this workflow through a `repository_dispatch` of type `build-hf-space`. There is no `push` trigger, so merging to `main` deploys nothing on its own; a manual `workflow_dispatch` always produces a staging build.
+The monorepo's release pipeline drives this workflow through a `repository_dispatch` of type `build-hf-space`. There is no `push` trigger, so merging to `main` deploys nothing on its own; a manual `workflow_dispatch` produces a staging build from `main` and a preview build from any other branch.
 
 **Inputs** arrive in the dispatch `client_payload`:
 
 | Field | Example | Effect |
 | --- | --- | --- |
 | `tag` | `v0.7.0`, `main` | Docker tag to build and push |
-| `branch` | `main`, `214/merge` | Chooses staging or a preview Space |
+| `branch` | `main`, `214/merge` | `main` selects staging, anything else the preview |
 | `is_release` | `true` / `false` | The only production signal |
 
 **Routing** happens in the `resolve-env` job. Branch names never select production; only `is_release` does, so a stray payload cannot reach the public demo.
@@ -194,26 +194,26 @@ The monorepo's release pipeline drives this workflow through a `repository_dispa
 | --- | --- | :---: | --- | --- |
 | `is_release=true` | `production` | yes | amd64 + arm64 | `extralit/public-demo` |
 | `branch=main` | `staging` | yes | amd64 | `extralit-dev/develop` |
-| any other branch | `staging` | no | amd64 | `extralit-dev/pr-N` |
-| `workflow_dispatch` | `staging` | per ref | amd64 | per ref |
+| any other branch | `preview` | no | amd64 | `extralit-dev/pr-201` |
+| `workflow_dispatch` from `main` | `staging` | yes | amd64 | `extralit-dev/develop` |
+| `workflow_dispatch` from another branch | `preview` | no | amd64 | `extralit-dev/pr-201` |
 
-**Outputs** are a multi-platform image on Docker Hub (`extralit/extralit-hf-space` for production, `extralitdev/extralit-hf-space` for staging) and a one-line commit to the target Space that repoints its `Dockerfile` `FROM` at the **image digest**, not a tag. A re-pushed tag lets HuggingFace reuse a base it has already built, which once shipped v0.7.0 while the Space still served 0.6.1. The job then blocks until the rebuild settles, so a `BUILD_ERROR` fails the run instead of reporting a green deploy.
+All three Spaces already exist and the workflow never creates one. Pull requests share `extralit-dev/pr-201`: the most recent preview replaces the previous one. Builds and deploys run one at a time per environment. When several runs wait, GitHub keeps only the newest and cancels the others.
+
+**Outputs** are a multi-platform image on Docker Hub (`extralit/extralit-hf-space` for production, `extralitdev/extralit-hf-space` for staging and previews) and a one-line commit to the target Space that repoints its `Dockerfile` `FROM` at the **image digest**, not a tag. A re-pushed tag lets HuggingFace reuse a base it has already built, which once shipped v0.7.0 while the Space still served 0.6.1. The job then blocks until the rebuild settles, so a `BUILD_ERROR` fails the run instead of reporting a green deploy.
 
 `deploy-space` carries no HuggingFace credential. It authenticates through [Trusted Publishers](https://huggingface.co/docs/hub/en/trusted-publishers), exchanging a GitHub OIDC token for one scoped to a single Space for an hour. The `id-token: write` grant sits on that job alone, so no other job can mint a production token.
 
 **Configuration** is scoped per GitHub environment:
 
-| Name | Kind | `production` | `staging` |
-| --- | --- | --- | --- |
-| `HF_SPACE_ID` | variable | `extralit/public-demo` | `extralit-dev/develop` |
-| `DOCKER_REPO` | variable | `extralit/extralit-hf-space` | `extralitdev/extralit-hf-space` |
-| `EXTRALIT_SERVER_IMAGE` | variable | `extralit/extralit-server` | `extralitdev/extralit-server` |
-| `DOCKER_USERNAME` / `DOCKER_PASSWORD` | secret | yes | yes |
-| `HF_TOKEN` | secret | none | preview Spaces only |
+| Name | Kind | `production` | `staging` | `preview` |
+| --- | --- | --- | --- | --- |
+| `HF_SPACE_ID` | variable | `extralit/public-demo` | `extralit-dev/develop` | `extralit-dev/pr-201` |
+| `DOCKER_REPO` | variable | `extralit/extralit-hf-space` | `extralitdev/extralit-hf-space` | `extralitdev/extralit-hf-space` |
+| `EXTRALIT_SERVER_IMAGE` | variable | `extralit/extralit-server` | `extralitdev/extralit-server` | `extralitdev/extralit-server` |
+| `DOCKER_USERNAME` / `DOCKER_PASSWORD` | secret | yes | yes | yes |
 
-`HF_TOKEN` survives only on `staging`. Trusted Publishers scope a token to a repository that already exists, and `duplicate_space()` creates `extralit-dev/pr-N` on demand, so preview creation cannot go keyless. Nothing stored anywhere in this repository can reach the production org.
-
-Preview Spaces get more than a retagged image. Duplicating copies files but not secrets or variables, so the job forwards the `staging` environment's `EXTRALIT_*` config onto the new Space and renders `README.md`, `.oauth.yaml`, and the `Dockerfile` from `space_template/`. Without that render the preview would inherit the source Space's workspace allowlist.
+No environment needs an `HF_TOKEN`. Each Space needs a Trusted Publisher for this repository and workflow, registered in the Space's settings. Runtime settings (`EXTRALIT_*`) also live in each Space's settings; the workflow does not forward them.
 
 ### Testing the container (`integration-test.yml`)
 
@@ -223,9 +223,9 @@ Pull requests and pushes touching `extralit_ocr/`, `scripts/`, `config/`, or the
 
 Two jobs, neither of which may ever be given `id-token: write`.
 
-`unit-tests` runs `pytest` on any change to `scripts/`, `tests/`, `space_template/`, or `pyproject.toml`. It covers the pure logic that the deploy path depends on: the `FROM` rewrite preserving `COPY .oauth.yaml`, the `EXTRALIT_*` secret filter, and the stage handling that decides whether a Space actually rebuilt.
+`unit-tests` runs `pytest` on any change to `scripts/`, `tests/`, `space_template/`, or `pyproject.toml`. It covers the pure logic that the deploy path depends on: the `FROM` rewrite preserving `COPY .oauth.yaml` and the stage handling that decides whether a Space actually rebuilt.
 
-`drift` runs weekly and on demand. It renders `space_template/` against each live Space and reports the differences, reading anonymously because both Spaces are public. It never writes. The check exists because `.oauth.yaml` lives only in the Space repositories, so a hand edit is invisible to git and a deletion is otherwise unrecoverable.
+`drift` runs weekly and on demand. It renders `space_template/` against `extralit/public-demo` and `extralit-dev/develop` and reports the differences, reading anonymously because both Spaces are public. It never writes. The check exists because `.oauth.yaml` lives only in the Space repositories, so a hand edit is invisible to git and a deletion is otherwise unrecoverable.
 
 ## 🔗 Next Steps
 

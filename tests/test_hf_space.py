@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import json
-
 import pytest
-from hf_space import deploy_pinned_image, filter_prefixed, pin_dockerfile
+from hf_space import deploy_pinned_image, pin_dockerfile
 from huggingface_hub import SpaceStage
 
 # Verbatim from https://huggingface.co/spaces/extralit/public-demo/raw/main/Dockerfile.
@@ -21,29 +19,6 @@ ENV EXTRALIT_SHOW_HUGGINGFACE_SPACE_PERSISTENT_STORAGE_WARNING=false
 """
 
 DIGEST_PIN = "extralit/extralit-hf-space@sha256:" + "a" * 64
-
-
-def test_filter_prefixed_keeps_only_the_prefix():
-    raw = json.dumps(
-        {
-            "EXTRALIT_DATABASE_URL": "postgres://x",
-            "EXTRALIT_STORAGE_URL": "s3://extralit",
-            "HF_TOKEN": "hf_secret",
-            "DOCKER_USERNAME": "user",
-            "DOCKER_PASSWORD": "pw",
-            "GITHUB_TOKEN": "ghs_secret",
-            "EXTRALITX_FOO": "not-ours",
-        }
-    )
-    assert filter_prefixed(raw, "EXTRALIT_") == {
-        "EXTRALIT_DATABASE_URL": "postgres://x",
-        "EXTRALIT_STORAGE_URL": "s3://extralit",
-    }
-
-
-def test_filter_prefixed_on_malformed_json_returns_empty():
-    assert filter_prefixed("{not json", "EXTRALIT_") == {}
-    assert filter_prefixed("", "EXTRALIT_") == {}
 
 
 def test_pin_dockerfile_preserves_the_rest_of_the_public_demo_dockerfile():
@@ -137,12 +112,11 @@ def test_deploy_pinned_image_skips_upload_and_wait_when_already_pinned(tmp_path)
 
 
 def test_deploy_pinned_image_waits_when_already_pinned_but_still_building(tmp_path):
-    # The create path: the rendered template pinned the digest, so the commit that triggered
-    # the build was the template upload, not this one. Reporting mid-build would be a lie.
+    # A re-run after the earlier attempt committed the pin. Reporting mid-build would be a lie.
     already = pin_dockerfile(PUBLIC_DEMO_DOCKERFILE, DIGEST_PIN)
     api = FakeApi(tmp_path, already, stages=(SpaceStage.BUILDING,))
 
-    deploy_pinned_image(api, "extralit-dev/pr-42", DIGEST_PIN)
+    deploy_pinned_image(api, "extralit-dev/pr-201", DIGEST_PIN)
 
     assert api.uploads == []
     assert api.waits == 1

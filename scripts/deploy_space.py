@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Pin the long-lived prod/staging Space to the image the ``build`` job just pushed.
+"""Pin the environment's Space to the image the ``build`` job just pushed.
 
 Invoked by the ``deploy-space`` job in ``.github/workflows/build-hf-space.yml``, which
 authenticates keylessly via Trusted Publishers (``HF_OIDC_RESOURCE`` + ``id-token: write``);

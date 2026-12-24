@@ -1,9 +1,8 @@
 """Shared helpers for deploying a Hugging Face Space to a freshly built image.
 
-Imported by ``deploy_space.py`` (updates an existing Space) and ``deploy_pr_space.py``
-(creates then updates an ephemeral preview Space). Both run as ``python scripts/<name>.py``,
-which puts this directory on ``sys.path[0]``, so a plain ``import hf_space`` resolves with no
-packaging.
+Imported by ``deploy_space.py`` and ``check_space_config.py``. Both run as
+``python scripts/<name>.py``, which puts this directory on ``sys.path[0]``, so a plain
+``import hf_space`` resolves with no packaging.
 
   Never add ``scripts/secrets.py``, ``scripts/types.py`` or ``scripts/logging.py`` — the same
   mechanism would shadow those stdlib modules for ``huggingface_hub``'s transitive deps.
@@ -33,15 +32,6 @@ BUILD_STAGES = (
 # arrives as a bare string. It means the build succeeded and the Space has since gone idle.
 SLEEPING = "SLEEPING"
 SETTLED_OK = (SpaceStage.RUNNING, SLEEPING)
-
-
-def filter_prefixed(raw: str, prefix: str) -> dict[str, str]:
-    """Parse a JSON object of env vars and keep only the keys carrying ``prefix``."""
-    try:
-        data = json.loads(raw) if raw else {}
-    except json.JSONDecodeError:
-        data = {}
-    return {k: v for k, v in data.items() if k.startswith(prefix)}
 
 
 def pin_dockerfile(text: str, image_ref: str) -> str:
@@ -118,8 +108,7 @@ def deploy_pinned_image(api, space_id: str, image_ref: str):
         print(f"{space_id} already pinned to {image_ref}")
         runtime = api.get_space_runtime(space_id)
         if runtime.stage in BUILD_STAGES:
-            # A build is already in flight — on the create path the template upload pinned the
-            # digest, so this branch owns the wait that the upload branch would otherwise do.
+            # A re-run can find the build from its earlier attempt's commit still in flight.
             runtime = api.wait_for_space(space_id, timeout=2700, poll_interval=10)
     else:
         print(f"Pinning {space_id} to {image_ref}")
