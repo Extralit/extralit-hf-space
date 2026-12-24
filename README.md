@@ -198,6 +198,8 @@ The monorepo's release pipeline drives this workflow through a `repository_dispa
 | `workflow_dispatch` from `main` | `staging` | yes | amd64 | `extralit-dev/develop` |
 | `workflow_dispatch` from another branch | `preview` | no | amd64 | `extralit-dev/pr-201` |
 
+A manual run from another branch pushes its image, but its deploy fails if the Space's Trusted Publisher accepts only `main`. Previews dispatched by the monorepo run on `main` and are not affected.
+
 All three Spaces already exist and the workflow never creates one. Pull requests share `extralit-dev/pr-201`: the most recent preview replaces the previous one. Builds and deploys run one at a time per environment. When several runs wait, GitHub keeps only the newest and cancels the others.
 
 **Outputs** are a multi-platform image on Docker Hub (`extralit/extralit-hf-space` for production, `extralitdev/extralit-hf-space` for staging and previews) and a one-line commit to the target Space that repoints its `Dockerfile` `FROM` at the **image digest**, not a tag. A re-pushed tag lets HuggingFace reuse a base it has already built, which once shipped v0.7.0 while the Space still served 0.6.1. The job then blocks until the rebuild settles, so a `BUILD_ERROR` fails the run instead of reporting a green deploy.

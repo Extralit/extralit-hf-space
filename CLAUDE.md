@@ -19,6 +19,8 @@ This repo builds nothing on its own schedule — it is **dispatch-driven**. The 
 
 A manual `workflow_dispatch` builds from the server's `:latest` and tags the image after the branch:
 `main` goes to `staging`, any other branch to `preview`. A preview never pushes `:latest`.
+A manual run from another branch cannot deploy if the `pr-201` publisher accepts only branch `main`;
+dispatched previews run on `main`, so they can.
 
 **The three Spaces are fixed; nothing creates a Space.** Hugging Face returns 402 when an organization
 without a Team plan creates a Docker Space. All PRs share `pr-201`, and the most recent preview replaces
